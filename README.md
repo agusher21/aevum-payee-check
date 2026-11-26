@@ -37,7 +37,7 @@ Traditional stablecoin checkouts (like the Aevum starter kit's `Checkout.sol`) h
 
 7. **Payment Keys by `keccak256(payer, orderId)`** — Prevents the `pay(orderId, 1)` flaw. Different payers can pay the same orderId independently.
 
-8. **Receipts** — `Paid(orderId, payer, amount)` events with explorer links; activity list reads events with chunked logs (1,000-block limit).
+8. **Receipts** — `Paid(orderId, payer, payee, amount)` events with explorer links; activity list reads events with chunked logs (1,000-block limit).
 
 ## Architecture
 
@@ -110,19 +110,64 @@ Explorer links for each transaction
 
 ## Contracts
 
-| Contract | Address (Testnet) | Deploy Tx |
-|----------|-------------------|-----------|
-| PayeeRegistry | TBD | TBD |
-| PayeeCheckout | TBD | TBD |
-| tUSD8 | `0x456569838f1d43009A91ebA4263147Afd7233483` | — |
+Deployed to **Aevum testnet (chain 44005)** on 27 Nov 2026 by the throwaway deploy key
+`0x67D877De741f0e097bBd21eE2268706de3c3C1ED` (1 tQDAY + 5 tUSD8 from the QDay Discord faucet).
+Legacy (type 0) transactions, EVM Shanghai.
 
-*Testnet addresses and transaction hashes to be filled after deployment.*
+| Contract | Address | Deploy tx | Block |
+|----------|---------|-----------|-------|
+| PayeeRegistry | [`0x2B5B2574eD542B1b0a281FA3d7597C52Fc9C8a16`](https://explorer-test.qday.info/address/0x2B5B2574eD542B1b0a281FA3d7597C52Fc9C8a16) | [`0x19fc3c1c2b6e718a45c53e06628445b418a9f57dc082b31a967778fd6f5bd906`](https://explorer-test.qday.info/tx/0x19fc3c1c2b6e718a45c53e06628445b418a9f57dc082b31a967778fd6f5bd906) | 4189495 |
+| PayeeCheckout | [`0x83f888680136Bdc67a745eda54A34B129edcbeAa`](https://explorer-test.qday.info/address/0x83f888680136Bdc67a745eda54A34B129edcbeAa) | [`0x153a2de1d855dcebe94e9a2211123a099c6178a009af7b7601d8f0e0564045d6`](https://explorer-test.qday.info/tx/0x153a2de1d855dcebe94e9a2211123a099c6178a009af7b7601d8f0e0564045d6) | 4189498 |
+| tUSD8 | [`0x456569838f1d43009A91ebA4263147Afd7233483`](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) | — | — |
+
+Verified on-chain after deploy: `PayeeCheckout.token()` returns tUSD8,
+`PayeeCheckout.registry()` returns the deployed PayeeRegistry.
+Explorer source verification is not available yet — use the addresses + commit below.
 
 ## Deployed Commit
 
-`https://github.com/agusher21/aevum-payee-check/tree/<COMMIT_HASH>`
+Contracts + web app deployed from commit
+[`7b05a22`](https://github.com/agusher21/aevum-payee-check/tree/7b05a22)
+(`Session 2: web app against session-1 PayeeCheckout ABI`).
+The contract code in that commit is byte-identical to what was deployed
+(session 1, commit `fdaf079`, 71/71 unit + 8/8 fork tests passing).
 
-*Exact commit hash to be filled after deployment.*
+## Live Demo
+
+- **Vercel:** not live yet — the Vercel OAuth connection is not authorized for the
+  `tonibanzais-projects` team scope, so project creation returns 403
+  (see `~/workspace/aevum/vercel-prep.md` for the exact config + env list and the unblock step).
+  Run it locally until then:
+  ```bash
+  cd web && cp .env.example .env.local   # fill in the addresses from the table above
+  pnpm dev                                # http://localhost:3000
+  ```
+- **End-to-end verified on testnet (27 Nov 2026, scripted, no browser):**
+  register payee "Demo Coffee" (tx `0x8ec8c2f0…`, block 4189832) → create order
+  1.00 tUSD8 (tx `0x41d377dc…`, block 4189929) → CHECK **match** for the right amount and
+  **mismatch** for a wrong amount → standard pay (tx `0x16dc7ad1…`, block 4189941,
+  `paidCount` 1) → second order 0.50 tUSD8 → **gasless pay via the relayer**
+  (tx `0xe1359890…`, block 4189955, `paidCount` 1). Merchant balance moved exactly
+  3.00 → 4.50 tUSD8. The demo payer wallet is `0xcfE49bA80de82156b9B62932f6230694dd64C9C1`
+  (funded 2 tUSD8 + 0.05 tQDAY from the deploy key); the gasless relayer is the fresh wallet
+  `0xF7bbc7aAAa80e4f3f2eAE3168B2DDC8C4089BCd8` (0.05 tQDAY).
+
+## Design decisions (locked)
+
+- **Multi-payer per orderId is deliberate.** Payments are keyed by `keccak256(payer, orderId)`,
+  so different payers can pay the same order independently and a merchant can collect N × amount
+  for one order. The base order tracks `paidCount` and cannot be cancelled once anyone has paid.
+- **Order ids are single-use.** `createOrder` reverts `OrderAlreadyExists` if any base order
+  (pending, paid-by-someone, or cancelled) already uses the id — otherwise stale per-payer
+  records from v1 could leak into a v2 order with the same id.
+- **Quotes use standard EIP-712.** The payee name is hashed as `keccak256(bytes(name))`,
+  so quotes signed with viem/ethers `signTypedData` verify on-chain (domain `PayeeCheckout`, v1).
+  A raw `abi.encode` of the string would never match what standard signers produce.
+- **Quote expiry is checked at creation, not just at pay time** (`QuoteExpired` if already expired).
+- **The double-pay guard is the payer-keyed status check** (`AlreadyPaid` on a second pay by the
+  same payer); the base order is never marked paid under the multi-payer design.
+- **The relayer trusts the chain, not the caller.** It reads `orderOf(orderId)` and only relays
+  the exact quoted amount, checks `isPaid(payer, orderId)`, and locks per payer+order while submitting.
 
 ## Environment Variables
 
@@ -135,20 +180,18 @@ MERCHANT=<address>       # Optional, defaults to deployer
 
 ### Web (Next.js)
 ```bash
-# web/.env.local
-NEXT_PUBLIC_NETWORKS=aevum,fork,local
-NEXT_PUBLIC_CHECKOUT_AEVUM=<PayeeCheckout address on Aevum>
-NEXT_PUBLIC_CHECKOUT_FORK=<PayeeCheckout address on local fork>
-NEXT_PUBLIC_CHECKOUT_LOCAL=<PayeeCheckout address on local anvil>
-NEXT_PUBLIC_DEPLOY_BLOCK_AEVUM=<block number of deployment on Aevum>
-NEXT_PUBLIC_DEPLOY_BLOCK_FORK=<block number of deployment on fork>
-NEXT_PUBLIC_REGISTRY_AEVUM=<PayeeRegistry address on Aevum>
-NEXT_PUBLIC_REGISTRY_FORK=<PayeeRegistry address on fork>
-NEXT_PUBLIC_REGISTRY_LOCAL=<PayeeRegistry address on local anvil>
-RELAYER_PRIVATE_KEY=<fresh wallet private key, NOT anvil key>  # For gasless mode
-NEXT_PUBLIC_WC_PROJECT_ID=<WalletConnect Project ID>
+# web/.env.local — values for the live testnet deployment are in "Contracts" above
+NEXT_PUBLIC_NETWORKS=aevum
+NEXT_PUBLIC_CHECKOUT_AEVUM=0x83f888680136Bdc67a745eda54A34B129edcbeAa
+NEXT_PUBLIC_PAYEE_REGISTRY_AEVUM=0x2B5B2574eD542B1b0a281FA3d7597C52Fc9C8a16
+NEXT_PUBLIC_DEPLOY_BLOCK_AEVUM=4189495
 NEXT_PUBLIC_REPO_URL=https://github.com/agusher21/aevum-payee-check
+RELAYER_PRIVATE_KEY=<fresh wallet private key, NOT an anvil key>  # For gasless mode
+TRUSTED_IP_HEADER=x-vercel-forwarded-for  # For Vercel
+NEXT_PUBLIC_WC_PROJECT_ID=<WalletConnect Project ID>  # Optional
 ```
+(For a local fork / anvil, use `NEXT_PUBLIC_CHECKOUT_FORK` / `_LOCAL` and
+`NEXT_PUBLIC_PAYEE_REGISTRY_FORK` / `_LOCAL` instead — see `web/.env.example`.)
 
 ### Relayer
 ```bash
@@ -221,11 +264,13 @@ cast wallet import deployer --interactive
 # 3. Deploy
 make deploy-aevum ACCOUNT=deployer
 
-# 4. Fund payer account (for demo)
-# Same Discord faucet process for payer address
+# 4. Fund payer account (for demo) — the deploy key sent 2 tUSD8 + 0.05 tQDAY
+#    to the demo payer wallet; the gasless relayer is a separate fresh wallet
+#    with 0.05 tQDAY (see "Live Demo" above for addresses + tx hashes).
 
 # 5. Configure web app with testnet addresses
-# 5. Deploy to Vercel (Root Directory: web)
+# 6. Deploy to Vercel (Root Directory: web) — see vercel-prep.md in the study folder;
+#    currently blocked on Vercel team-scope authorization, local run works.
 ```
 
 ## Testing
@@ -244,17 +289,12 @@ forge test --match-path 'test/fork/*' --fork-url http://127.0.0.1:8555 -vv
 forge test -vv
 ```
 
-### Test Coverage
-- **PayeeRegistry**: register/update/revoke, events, fuzz
-- **PayeeCheckout**: 
-  - Order creation with quote verification
-  - Quote validation: wrong amount, wrong payer, expired, replayed
-  - Standard pay: amount mismatch, zero amount, cancelled, expired, revoked, already paid
-  - Gasless pay: same verifications + signature window, replay protection
-  - Caps: per-payment, daily, daily reset
-  - CHECK screen: match, unregistered, name mismatch, amount mismatch, expired, paid, cancelled
-  - Flaw fix: `pay(orderId, 1)` fails, different payers can pay same orderId
-  - Fuzz tests for various amounts
+### Test Coverage (all passing, EVM Shanghai)
+- **Unit: 71/71 PASS** — PayeeCheckout 39 + Checkout 11 + PayeeRegistry 21.
+- **Fork vs real tUSD8: 8/8 PASS** — standard pay, gasless EIP-3009, the `pay(orderId, 1)`
+  flaw regression on the real token, CHECK screen, token identity.
+- **End-to-end on testnet (scripted):** register → quote → CHECK match + mismatch →
+  standard pay → gasless relay pay → receipts (see "Live Demo").
 
 ## Safety Controls (Judged 15/100)
 
