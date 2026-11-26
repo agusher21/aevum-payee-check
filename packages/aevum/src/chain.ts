@@ -58,6 +58,7 @@ export const MAX_LOG_RANGE = 1000n;
 export const links = {
   explorer: "https://explorer-test.qday.info",
   faucetWeb: "https://faucet.qday.info/en",
+  discord: "https://discord.gg/bYPhjmrSfK",
   docs: "https://community.qday.io/guide/",
 } as const;
 

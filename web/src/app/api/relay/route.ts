@@ -7,24 +7,23 @@ import {
   isAddress,
   isHex,
   parseSignature,
-  parseUnits,
   type Hex,
 } from "viem";
 import { nonceManager, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
-import { aevumFork, checkoutAbi, isAnvilAccount, localAnvil, TUSD8_DECIMALS } from "@aevum-kit/aevum";
+import { aevumFork, payeeCheckoutAbi, isAnvilAccount, localAnvil } from "@aevum-kit/aevum";
 import { defaultNetwork, networkByChainId, type Network } from "@/lib/env";
 import { explain } from "@/lib/errors";
-import { priceOf } from "@/lib/order";
 
 /**
  * The relayer behind "Gasless" checkout. The buyer only signs; this route submits
- * Checkout.payWithAuthorization and pays the gas from RELAYER_PRIVATE_KEY.
+ * PayeeCheckout.payWithAuthorization and pays the gas from RELAYER_PRIVATE_KEY.
  *
  * Anyone on the internet can call this route, and every transaction it sends costs YOUR gas.
  * The rails, in the order they run:
- *  1. Only YOUR Checkout, only payWithAuthorization. It never forwards arbitrary calls.
- *  2. Only the price your app set for that order (priceOf). Dust payments to burn gas are refused.
- *  3. Not already paid, and not already being submitted.
+ *  1. Only YOUR PayeeCheckout, only payWithAuthorization. It never forwards arbitrary calls.
+ *  2. Only the amount the merchant's on-chain order quotes for that orderId — the contract
+ *     stores the quote, so nobody can make it pay gas for dust payments or a wrong amount.
+ *  3. Not already paid by this payer, and not already being submitted.
  *  4. Simulated first, so a bad or expired signature costs nothing.
  *  5. Rate limits per IP and per payer, and a daily cap on transactions.
  *
@@ -156,7 +155,26 @@ export async function POST(req: Request) {
   ) {
     return fail("Malformed payment request.");
   }
-  if (BigInt(amount) !== parseUnits(priceOf(orderId), TUSD8_DECIMALS)) return fail("The amount doesn't match this order's price.");
+
+  const transport = http();
+  const client = createPublicClient({ chain: net.chain, transport });
+
+  // The amount must equal what the merchant's on-chain order quotes — the contract is the
+  // source of truth, not a price the caller claims. Unknown orderIds have a zero quote.
+  let orderAmount: bigint;
+  try {
+    const order = await client.readContract({
+      address: checkoutAddress,
+      abi: payeeCheckoutAbi,
+      functionName: "orderOf",
+      args: [orderId as Hex],
+    });
+    orderAmount = order.quote.amount;
+  } catch {
+    return fail("Couldn't read this order from the chain. Try again.");
+  }
+  if (orderAmount === 0n) return fail("No such order. Check the order ID.");
+  if (BigInt(amount) !== orderAmount) return fail("The amount doesn't match this order's quoted amount.");
   const now = BigInt(Math.floor(Date.now() / 1000));
   if (BigInt(validBefore) > now + MAX_WINDOW_SECONDS) return fail("Signature window is too long (max 1 hour).");
   if (limited(`payer:${from.toLowerCase()}`, PER_PAYER_PER_MINUTE)) return fail("Too many payments from this address. Wait a minute.", 429);
@@ -169,16 +187,22 @@ export async function POST(req: Request) {
   }
   const vNum = v !== undefined ? Number(v) : 27 + (yParity ?? 0);
 
-  const transport = http();
-  const client = createPublicClient({ chain: net.chain, transport });
   const wallet = createWalletClient({ account, chain: net.chain, transport });
 
-  const flightKey = `${net.chain.id}:${orderId.toLowerCase()}`;
-  if (!claimInFlight(flightKey)) return fail("This order is already being submitted.", 409);
+  // Same orderId can be paid by different payers, so the in-flight lock is per payer.
+  const flightKey = `${net.chain.id}:${from.toLowerCase()}:${orderId.toLowerCase()}`;
+  if (!claimInFlight(flightKey)) return fail("This payment is already being submitted.", 409);
   try {
-    if (await client.readContract({ address: checkoutAddress, abi: checkoutAbi, functionName: "isPaid", args: [orderId] })) {
+    if (
+      await client.readContract({
+        address: checkoutAddress,
+        abi: payeeCheckoutAbi,
+        functionName: "isPaid",
+        args: [from as Hex, orderId as Hex],
+      })
+    ) {
       inFlight.delete(flightKey);
-      return fail("This order is already paid. Start a new order.", 409);
+      return fail("You already paid this order.", 409);
     }
     if (overDailyLimit()) {
       inFlight.delete(flightKey);
@@ -188,7 +212,7 @@ export async function POST(req: Request) {
     const call = {
       account,
       address: checkoutAddress,
-      abi: checkoutAbi,
+      abi: payeeCheckoutAbi,
       functionName: "payWithAuthorization",
       args: [orderId, from, BigInt(amount), BigInt(validAfter), BigInt(validBefore), vNum, r, s],
     } as const;

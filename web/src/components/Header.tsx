@@ -10,7 +10,9 @@ import { useNetwork } from "@/lib/network";
 
 const links = [
   { href: "/", label: "Setup" },
-  { href: "/checkout", label: "Checkout" },
+  { href: "/register-payee", label: "Register" },
+  { href: "/create-request", label: "Create Request" },
+  { href: "/check", label: "Check & Pay" },
   { href: "/activity", label: "Activity" },
   { href: "/docs", label: "Docs" },
 ];
@@ -27,7 +29,7 @@ export function Header() {
         <div className="shell">
           <Link href="/" className="brand">
             <span className="brand-mark" aria-hidden="true" />
-            <span className="brand-name">Aevum Starter Kit</span>
+            <span className="brand-name">Payee Check</span>
           </Link>
           <nav className="nav" aria-label="Main">
             {links.map((l) => {

@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useAccount, useConfig, useSignTypedData, useWriteContract, useWaitForTransactionReceipt, useReadContract } from "wagmi";
 import { parseUnits, type Address, type Hash, type Hex } from "viem";
-import { keccak256, toHex } from "viem";
 import { useNetwork } from "@/lib/network";
 import { payeeCheckoutAbi, quoteTypedData, authorizationWindow } from "@aevum-kit/aevum";
 import { explain } from "@/lib/errors";
@@ -66,11 +65,8 @@ export default function CreateRequestPage() {
   const amount = amountStr ? parseUnits(amountStr, 6) : 0n;
   const canCreate = onChain && checkoutAddress && payeeData?.active && amount > 0n && !busy;
 
-  // Generate order ID
-  const [orderId] = useState<Hex>(() => {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    return keccak256(toHex(bytes));
-  });
+  // Generate an unguessable, single-use order ID
+  const [orderId] = useState<Hex>(() => newOrderId());
 
   // Build quote object
   const quoteData: Quote | null = payeeData?.active ? {

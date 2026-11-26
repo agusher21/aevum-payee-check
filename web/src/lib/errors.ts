@@ -11,7 +11,21 @@ export function explain(error: unknown): string {
     const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
     if (revert instanceof ContractFunctionRevertedError) {
       const name = revert.data?.errorName;
-      if (name === "AlreadyPaid") return "This order is already paid. Start a new order.";
+      if (name === "AlreadyPaid") return "This order is already paid by you. Start a new order.";
+      if (name === "OrderAlreadyExists") return "This order id is already used. Create a new payment request.";
+      if (name === "OrderNotFound") return "No such order. Check the order id.";
+      if (name === "OrderCancelledError") return "This order was cancelled by the merchant.";
+      if (name === "QuoteExpired") return "The quote expired before payment. Ask the merchant for a new request.";
+      if (name === "PayeeNotActive") return "This payee is not registered (or revoked their registration).";
+      if (name === "InvalidQuoteSignature") return "The quote signature doesn't match the payee. Ask the merchant to sign a new request.";
+      if (name === "QuotePayeeNameMismatch") return "The quote's payee name doesn't match the registry. Ask the merchant to re-register or sign again.";
+      if (name === "QuoteAmountMismatch") return "The amount doesn't match the quoted amount.";
+      if (name === "ExceedsPerPaymentCap") return "This payment exceeds the payee's per-payment cap.";
+      if (name === "ExceedsDailyCap") return "This payment would exceed the payee's daily cap.";
+      if (name === "NotPayeeOrOwner") return "Only the payee or the contract owner can do that.";
+      if (name === "NameAlreadyRegistered") return "That name is already registered to another payee.";
+      if (name === "AddressAlreadyRegistered") return "This address is already registered under another name.";
+      if (name === "OnlyPayeeCanAct") return "Only the payee themself can update or revoke this registration.";
       if (name === "ZeroAmount") return "The amount must be more than zero.";
       const reason = revert.reason ?? "";
       if (/invalid signature/i.test(reason)) return "The signature doesn't match this order or amount. Sign again.";

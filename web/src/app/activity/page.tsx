@@ -1,6 +1,6 @@
 "use client";
 
-import { checkoutAbi, getLogsChunked, txUrl } from "@aevum-kit/aevum";
+import { payeeCheckoutAbi, getLogsChunked, txUrl } from "@aevum-kit/aevum";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
@@ -39,7 +39,7 @@ export default function ActivityPage() {
       setProgress(0);
       const result = await getLogsChunked(client!, {
         address: checkoutAddress!,
-        event: getAbiItem({ abi: checkoutAbi, name: "Paid" }),
+        event: getAbiItem({ abi: payeeCheckoutAbi, name: "Paid" }),
         args: onlyMine && address ? { payer: address } : undefined,
         fromBlock: from,
         toBlock: head,
@@ -55,10 +55,10 @@ export default function ActivityPage() {
     <main className="shell">
       <div className="page-head">
         <div>
-          <p className="eyebrow">Example · reading events</p>
+          <p className="eyebrow">Payee Check · Activity</p>
           <h1>Payment activity</h1>
           <p className="lede">
-            Every <code>Paid</code> event from your Checkout. Aevum serves at most 1,000 blocks per <code>eth_getLogs</code> call, so the kit
+            Every <code>Paid</code> event from your PayeeCheckout. Aevum serves at most 1,000 blocks per <code>eth_getLogs</code> call, so the kit
             reads in chunks.
           </p>
         </div>
@@ -111,7 +111,7 @@ export default function ActivityPage() {
 
           {logs.data && logs.data.items.length === 0 && !logs.isFetching && (
             <p className="empty">
-              No payments in blocks {logs.data.from.toString()}–{logs.data.head.toString()}. <Link href="/checkout">Make one</Link>.
+              No payments in blocks {logs.data.from.toString()}–{logs.data.head.toString()}. <Link href="/create-request">Create a payment request</Link>.
             </p>
           )}
 
@@ -122,6 +122,7 @@ export default function ActivityPage() {
                   <tr>
                     <th>Order</th>
                     <th>Payer</th>
+                    <th>Payee</th>
                     <th className="right">Amount</th>
                     <th className="right">Block</th>
                     <th>Links</th>
@@ -132,6 +133,7 @@ export default function ActivityPage() {
                     <tr key={`${l.transactionHash}-${l.logIndex}`}>
                       <td className="mono">{l.args.orderId ? orderLabel(l.args.orderId) : "—"}</td>
                       <td className="mono">{short(l.args.payer ?? "")}</td>
+                      <td className="mono">{short(l.args.payee ?? "")}</td>
                       <td className="right num">
                         {formatUnits(l.args.amount ?? 0n, token.decimals)} {token.symbol}
                       </td>

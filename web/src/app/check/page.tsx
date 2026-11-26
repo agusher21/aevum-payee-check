@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useAccount, useConfig, useReadContract, useWriteContract, useWaitForTransactionReceipt } from "wagmi";
+import { useAccount, useConfig, useWriteContract, useWaitForTransactionReceipt } from "wagmi";
 import { parseUnits, type Address, type Hash, type Hex } from "viem";
 import { useNetwork } from "@/lib/network";
 import { payeeCheckoutAbi, erc20Abi, authorizationWindow, checkoutTypedData, TUSD8_ADDRESS } from "@aevum-kit/aevum";
@@ -46,15 +46,20 @@ export default function CheckScreenPage() {
 
   const { writeContractAsync } = useWriteContract();
   const { data: receipt } = useWaitForTransactionReceipt({ hash: txHash });
-  const relay = useReadContract({
-    address: net.chain.id === 44005 ? "0x0" : undefined, // placeholder
-    abi: payeeCheckoutAbi,
-    functionName: "token",
-    chainId: net.chain.id,
-    query: { enabled: false },
-  });
 
   const canCheck = onChain && checkoutAddress && orderId.startsWith("0x") && orderId.length === 66 && amountStr.trim() !== "";
+
+  // Amounts come from a text field: anything unparseable means "not ready yet", never a crash.
+  function parseAmount(): bigint | null {
+    try {
+      return parseUnits(amountStr, 6);
+    } catch {
+      return null;
+    }
+  }
+
+  // The Pay section shows on MATCH, or on MISMATCH once the payer explicitly overrides.
+  const showPay = checkStatus === "match" || (checkStatus === "mismatch" && override);
 
   // Run check when orderId or amount changes
   useEffect(() => {
@@ -63,8 +68,13 @@ export default function CheckScreenPage() {
       setCheckResult(null);
       return;
     }
+    const amount = parseAmount();
+    if (amount === null) {
+      setCheckStatus("idle");
+      setCheckResult(null);
+      return;
+    }
     setCheckStatus("checking");
-    const amount = parseUnits(amountStr, 6);
     runCheck(amount);
   }, [orderId, amountStr, canCheck]);
 
@@ -87,8 +97,10 @@ export default function CheckScreenPage() {
   }
 
   async function onPay() {
-    if (!address || !checkoutAddress || !token || !orderId || !checkResult?.isMatch && !override) return;
-    const amount = parseUnits(amountStr, 6);
+    if (!address || !checkoutAddress || !token || !orderId) return;
+    if (!checkResult?.isMatch && !override) return;
+    const amount = parseAmount();
+    if (amount === null) return;
     setPayError(null);
     setPayPhase("working");
     try {
@@ -216,7 +228,10 @@ export default function CheckScreenPage() {
             type="button"
             className="btn block"
             disabled={!canCheck || checkStatus === "checking"}
-            onClick={() => runCheck(parseUnits(amountStr, 6))}
+            onClick={() => {
+              const amount = parseAmount();
+              if (amount !== null) runCheck(amount);
+            }}
           >
             {checkStatus === "checking" ? (
               <>
@@ -290,7 +305,7 @@ export default function CheckScreenPage() {
             </p>
           )}
 
-          {checkStatus === "match" && (
+          {showPay && (
             <div style={{ marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--line)" }}>
               <h3>Pay Now</h3>
               <div className="modes" role="radiogroup" aria-label="Payment mode" style={{ marginBottom: 12 }}>

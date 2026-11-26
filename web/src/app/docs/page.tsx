@@ -14,7 +14,7 @@ const sections = [
   { id: "network", label: "Network details" },
   { id: "tokens", label: "Get test tokens" },
   { id: "deploy", label: "Deploy to Aevum" },
-  { id: "checkout", label: "How the checkout works" },
+  { id: "checkout", label: "How Payee Check works" },
   { id: "differences", label: "Differences from Ethereum" },
   { id: "commands", label: "Commands" },
   { id: "submitting", label: "Submitting your project" },
@@ -92,9 +92,9 @@ export default function DocsPage() {
                   <tr><th>Track</th><th>Where this kit helps</th></tr>
                 </thead>
                 <tbody>
-                  <tr><td><strong>Invoice Payments</strong></td><td>An order id is an invoice id. <code>Checkout.paymentOf(orderId)</code> tells you if it&apos;s paid; the <code>Paid</code> event is the receipt.</td></tr>
+                  <tr><td><strong>Invoice Payments</strong></td><td>An order id is an invoice id. <code>PayeeCheckout.orderOf(orderId)</code> tells you if it&apos;s paid and by how many payers; the <code>Paid</code> event is the receipt.</td></tr>
                   <tr><td><strong>Payroll and Vesting</strong></td><td>Reuse the tUSD8 setup, the chunked event reader and the relayer. Streaming and schedules are yours to build.</td></tr>
-                  <tr><td><strong>Crowdfunding</strong></td><td>Pledges are payments to a campaign contract. Start from <code>Checkout.sol</code> and add goals, deadlines and refunds.</td></tr>
+                  <tr><td><strong>Crowdfunding</strong></td><td>Pledges are payments to a campaign contract. Start from <code>PayeeCheckout.sol</code> and add goals, deadlines and refunds.</td></tr>
                   <tr><td><strong>Confirmation of Payee</strong></td><td>Check who you&apos;re paying before you sign. QDay&apos;s ERC-8004 registry is still in internal testing and isn&apos;t open for this challenge, so keep the name-to-address mapping in your own contract.</td></tr>
                   <tr><td><strong>Decentralized Payments</strong></td><td>Gasless checkout (EIP-3009 + relayer) works today. Account abstraction is on its way to this kit.</td></tr>
                   <tr><td><strong>Digital Ownership</strong></td><td>Pay in tUSD8, then mint or transfer the asset in the same contract call.</td></tr>
@@ -132,6 +132,7 @@ make deal TO=<your wallet address>    # 100 tUSD8 + 10 tQDAY, on the fork only
 cp web/.env.example web/.env.local
 #   NEXT_PUBLIC_NETWORKS=fork,aevum
 #   NEXT_PUBLIC_CHECKOUT_FORK=<address from deploy-fork>
+#   NEXT_PUBLIC_PAYEE_REGISTRY_FORK=<address from deploy-fork>
 #   RELAYER_PRIVATE_KEY=<an anvil test key>   (optional: enables gasless mode)
 make dev
 `}</Code>
@@ -191,7 +192,7 @@ make dev
                 <strong>Local fork:</strong> <code>make deal TO=&lt;address&gt;</code> for unlimited test balances. Nothing leaves your machine.
               </li>
             </ul>
-            <p>1 tQDAY is plenty: deploying <code>Checkout</code> costs well under 0.01 tQDAY.</p>
+            <p>1 tQDAY is plenty: deploying <code>PayeeRegistry</code> + <code>PayeeCheckout</code> costs well under 0.01 tQDAY.</p>
             <h3>Discord faucet</h3>
             <ol>
               <li>
@@ -227,7 +228,7 @@ make deploy-aevum ACCOUNT=aevum-deployer          # MERCHANT defaults to the dep
 MERCHANT=0x... make deploy-aevum ACCOUNT=aevum-deployer
 `}</Code>
             <p>
-              Then set <code>NEXT_PUBLIC_CHECKOUT_AEVUM</code> in <code>web/.env.local</code> and add <code>aevum</code> to{" "}
+              Then set <code>NEXT_PUBLIC_CHECKOUT_AEVUM</code> and <code>NEXT_PUBLIC_PAYEE_REGISTRY_AEVUM</code> in <code>web/.env.local</code> and add <code>aevum</code> to{" "}
               <code>NEXT_PUBLIC_NETWORKS</code>.
             </p>
             <p>
@@ -246,19 +247,34 @@ MERCHANT=0x... make deploy-aevum ACCOUNT=aevum-deployer
           </section>
 
           <section id="checkout">
-            <h2>How the checkout works</h2>
+            <h2>How Payee Check works</h2>
             <p>
-              <code>Checkout</code> takes one token and one merchant address. Each <code>orderId</code> (any <code>bytes32</code>) can be paid
-              once. The money goes straight to the merchant, and the <code>Paid(orderId, payer, amount)</code> event is the receipt.
+              <strong>Payee Check</strong> is Confirmation of Payee for tUSD8: before any stablecoin leaves the payer&apos;s wallet, the app
+              verifies the recipient is who they claim to be — on-chain, with a merchant-signed quote and a gasless path. The flow is
+              register → quote → CHECK → pay → receipt.
             </p>
+            <ol>
+              <li><strong>Register.</strong> A merchant registers a human-readable name + address in <code>PayeeRegistry</code> (our own
+              name-to-address mapping — QDay&apos;s ERC-8004 registry isn&apos;t open for this challenge). Only the payee can update or revoke
+              their own registration.</li>
+              <li><strong>Quote.</strong> The merchant creates a payment request with an unguessable <code>orderId</code> and signs an EIP-712
+              quote binding payee address, payee name, amount, orderId and expiry (1 hour default). Order ids are single-use.</li>
+              <li><strong>CHECK.</strong> The payer opens the CHECK screen (<code>PayeeCheckout.verifyPaymentRequest</code>), which confirms:
+              the payee is registered and active, the registered name matches the quote, the amount matches, the quote hasn&apos;t expired,
+              this payer hasn&apos;t paid yet, and the order isn&apos;t cancelled. A mismatch blocks the Pay button unless the payer explicitly
+              overrides.</li>
+              <li><strong>Pay.</strong> Standard (<code>approve</code> + <code>pay</code>) or gasless (EIP-3009 <code>ReceiveWithAuthorization</code> +
+              server relayer). Both verify amount AND payer on-chain, keyed by <code>keccak256(payer, orderId)</code>.</li>
+              <li><strong>Receipt.</strong> The <code>Paid(orderId, payer, payee, amount)</code> event is the receipt, with an explorer link.</li>
+            </ol>
             <div className="grid-2">
               <div className="card">
                 <h3>Standard</h3>
                 <p className="sub">Two transactions. The buyer pays gas.</p>
                 <Code>{`
-buyer → approve(Checkout, amount) → tUSD8
-buyer → pay(orderId, amount)      → Checkout
-        Checkout → transferFrom   → merchant
+buyer → approve(PayeeCheckout, amount) → tUSD8
+buyer → pay(orderId, amount)           → PayeeCheckout
+        PayeeCheckout → transferFrom   → payee
 `}</Code>
               </div>
               <div className="card">
@@ -266,34 +282,40 @@ buyer → pay(orderId, amount)      → Checkout
                 <p className="sub">One signature. The buyer needs no tQDAY.</p>
                 <Code>{`
 buyer   signs ReceiveWithAuthorization (off-chain)
-relayer → payWithAuthorization(...) → Checkout
-          Checkout → receiveWithAuthorization
-          tUSD8 → Checkout → merchant
+relayer → payWithAuthorization(...) → PayeeCheckout
+          PayeeCheckout → receiveWithAuthorization
+          tUSD8 → PayeeCheckout → payee
 `}</Code>
               </div>
             </div>
             <p>Design choices worth keeping:</p>
             <ul>
               <li>
-                The signed <code>nonce</code> must equal <code>Checkout.authorizationNonce(orderId)</code>. That binds the signature to one order, so
-                a relayer can&apos;t reuse it to mark a different order as paid.
+                The signed <code>nonce</code> must equal <code>PayeeCheckout.authorizationNonce(from, orderId)</code>. That binds the signature to one
+                payer and one order, so a relayer can&apos;t reuse it to mark a different order as paid.
               </li>
               <li>
-                <code>receiveWithAuthorization</code> (not <code>transferWithAuthorization</code>) means only the Checkout can pull the funds, so
+                <code>receiveWithAuthorization</code> (not <code>transferWithAuthorization</code>) means only the PayeeCheckout can pull the funds, so
                 nobody can front-run the signature into a plain transfer.
               </li>
               <li>
-                The contract doesn&apos;t know prices. Your app decides what an order costs (<code>priceOf</code> in{" "}
-                <code>web/src/lib/order.ts</code>) and checks <code>paymentOf(orderId)</code> <strong>and its amount</strong> before delivering.
+                The contract doesn&apos;t know prices. The merchant&apos;s signed quote sets the amount, the contract enforces it, and the relayer
+                checks <code>orderOf(orderId)</code> <strong>and its amount</strong> before submitting. Receipts check the same before treating
+                an order as settled.
+              </li>
+              <li>
+                <strong>Multi-payer is deliberate:</strong> different payers can pay the same orderId independently (payments are keyed by{" "}
+                <code>keccak256(payer, orderId)</code>), so one order can collect from many payers. The base order tracks{" "}
+                <code>paidCount</code> and can&apos;t be cancelled once anyone has paid.
               </li>
             </ul>
             <p>
               The relayer (<code>web/src/app/api/relay/route.ts</code>) pays gas for anyone who calls it, so it has rails. Keep them:
             </p>
             <ul>
-              <li>Only <code>payWithAuthorization</code> on your Checkout, nothing else.</li>
-              <li>Only the price your app set for that order. Otherwise anyone could burn your gas with 0.000001 tUSD8 payments.</li>
-              <li>Skips orders already paid or already being submitted, and simulates before sending.</li>
+              <li>Only <code>payWithAuthorization</code> on your PayeeCheckout, nothing else.</li>
+              <li>Only the amount the merchant&apos;s on-chain order quotes for that orderId. Otherwise anyone could burn your gas with 0.000001 tUSD8 payments.</li>
+              <li>Skips orders already paid by this payer or already being submitted, and simulates before sending.</li>
               <li>Refuses anvil&apos;s public keys on a real network, caps the signature window at 1 hour, rate-limits per IP and per payer, and stops at a daily cap.</li>
               <li>
                 <strong>The limits live in memory.</strong> Fine for <code>next start</code> on one server; on serverless hosts move them to a shared
@@ -301,20 +323,20 @@ relayer → payWithAuthorization(...) → Checkout
               </li>
             </ul>
             <div className="notice warn">
-              <strong>Anyone can pay any order, with any amount.</strong>
+              <strong>The flaw this fixes.</strong>
               <span>
-                <code>pay(orderId, 1)</code> marks an order as paid for 0.000001 tUSD8 and can front-run the real buyer. Never ship on{" "}
-                <code>isPaid</code> alone: compare the amount. For production, key payments by <code>keccak256(payer, orderId)</code> or have the
-                merchant sign each quote, and use unguessable order ids.
+                A plain checkout lets anyone pay any order any amount: <code>pay(orderId, 1)</code> marks an order as paid for 0.000001 tUSD8
+                and can front-run the real buyer. Payee Check never ships on <code>isPaid</code> alone: it compares amount AND payer, keys
+                payments by <code>keccak256(payer, orderId)</code>, requires the merchant-signed quote, and uses unguessable, single-use order ids.
               </span>
             </div>
             <p>Code to read, in order:</p>
             <ol>
-              <li><code>contracts/src/Checkout.sol</code></li>
-              <li><code>contracts/test/Checkout.t.sol</code>: every rule above as a test</li>
+              <li><code>contracts/src/PayeeRegistry.sol</code> — name-to-address mapping</li>
+              <li><code>contracts/src/PayeeCheckout.sol</code> — quotes, CHECK, both pay paths, caps</li>
+              <li><code>contracts/test/PayeeCheckout.t.sol</code>: every rule above as a test</li>
               <li><code>contracts/test/fork/AevumFork.t.sol</code>: the same flows against the real tUSD8</li>
-              <li><code>examples/src/pay-gasless.ts</code>: sign and relay in about 40 lines</li>
-              <li><code>web/src/app/checkout/page.tsx</code>: both modes in the UI</li>
+              <li><code>web/src/app/check/page.tsx</code>: the CHECK screen and both pay modes in the UI</li>
             </ol>
           </section>
 

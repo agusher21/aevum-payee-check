@@ -1,16 +1,14 @@
 "use client";
 
-import { addressUrl, checkoutAbi, txUrl } from "@aevum-kit/aevum";
+import { addressUrl, payeeCheckoutAbi, txUrl } from "@aevum-kit/aevum";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { formatUnits, isHash, isHex, parseEventLogs, parseUnits, type Hex } from "viem";
+import { formatUnits, isHash, isHex, parseEventLogs, type Hex } from "viem";
 import { useReadContract, useTransactionReceipt } from "wagmi";
 import { useToken } from "@/components/useToken";
 import { networkByChainId } from "@/lib/env";
 import { useNetwork } from "@/lib/network";
-import { orderLabel, priceOf } from "@/lib/order";
-
-const ZERO = "0x0000000000000000000000000000000000000000";
+import { orderLabel } from "@/lib/order";
 
 export default function ReceiptPage() {
   const { net: appNet } = useNetwork();
@@ -28,10 +26,12 @@ export default function ReceiptPage() {
   const validOrder = isHex(orderId) && orderId.length === 66;
   const token = useToken();
 
-  const payment = useReadContract({
+  // The base order holds the merchant-signed quote (payee, name, amount, expiry),
+  // its status (0 pending, 2 cancelled) and how many payers have paid it.
+  const order = useReadContract({
     address: checkoutAddress,
-    abi: checkoutAbi,
-    functionName: "paymentOf",
+    abi: payeeCheckoutAbi,
+    functionName: "orderOf",
     args: validOrder ? [orderId as Hex] : undefined,
     chainId: appChain.id,
     query: { enabled: validOrder && Boolean(checkoutAddress) },
@@ -47,20 +47,22 @@ export default function ReceiptPage() {
     );
   }
 
-  const p = payment.data;
-  const paid = Boolean(p && p.payer !== ZERO);
-  // Anyone can call pay(orderId, amount) with any amount, so "paid" alone proves nothing.
-  // Check the amount against what the order costs before you treat it as settled.
-  const expected = parseUnits(priceOf(orderId as Hex), token.decimals);
-  const fullyPaid = paid && p!.amount === expected;
+  const o = order.data;
+  const exists = Boolean(o && o.quote.amount > 0n);
+  const cancelled = exists && o!.status === 2;
+  const paidCount = exists ? Number(o!.paidCount) : 0;
+  const paid = paidCount > 0;
+  const expected = exists ? o!.quote.amount : 0n;
   // Only show transaction details if that transaction really emitted Paid for this order.
   const paidLog =
     receipt.data && checkoutAddress
-      ? parseEventLogs({ abi: checkoutAbi, logs: receipt.data.logs, eventName: "Paid" }).find(
+      ? parseEventLogs({ abi: payeeCheckoutAbi, logs: receipt.data.logs, eventName: "Paid" }).find(
           (l) => l.address.toLowerCase() === checkoutAddress.toLowerCase() && l.args.orderId.toLowerCase() === orderId.toLowerCase(),
         )
       : undefined;
   const txMatches = Boolean(paidLog);
+  // The amount in this transaction must equal the quoted amount — "paid" alone proves nothing.
+  const txAmountMatches = txMatches && paidLog!.args.amount === expected;
 
   return (
     <main className="shell" style={{ maxWidth: 760 }}>
@@ -73,49 +75,64 @@ export default function ReceiptPage() {
         {!checkoutAddress ? (
           <div className="stack">
             <span className="status-pill warn">Can&apos;t check</span>
-            <p style={{ color: "var(--text-muted)" }}>No Checkout is configured for {appChain.name} in this app.</p>
+            <p style={{ color: "var(--text-muted)" }}>No PayeeCheckout is configured for {appChain.name} in this app.</p>
           </div>
-        ) : payment.isLoading ? (
-          <p className="empty">Reading Checkout.paymentOf…</p>
-        ) : payment.isError ? (
+        ) : order.isLoading ? (
+          <p className="empty">Reading PayeeCheckout.orderOf…</p>
+        ) : order.isError ? (
           <div className="stack">
             <span className="status-pill warn">Can&apos;t check</span>
             <p style={{ color: "var(--text-muted)" }}>
-              Couldn&apos;t read the payment from {appChain.name}. The RPC may be busy.{" "}
-              <button type="button" className="btn small" onClick={() => payment.refetch()}>
+              Couldn&apos;t read the order from {appChain.name}. The RPC may be busy.{" "}
+              <button type="button" className="btn small" onClick={() => order.refetch()}>
                 Try again
               </button>
             </p>
           </div>
-        ) : !paid ? (
+        ) : !exists ? (
           <div className="stack">
-            <span className="status-pill warn">Not paid</span>
+            <span className="status-pill warn">No such order</span>
             <p style={{ color: "var(--text-muted)" }}>
-              No payment is recorded for this order on {appChain.name}. If you just paid, wait a few seconds and refresh.
+              No payment request with this id exists on {appChain.name}. Check the order id — orders are single-use and ids are unguessable.
             </p>
           </div>
         ) : (
           <>
             <div className="check-top" style={{ alignItems: "center" }}>
-              <span className={`status-pill ${fullyPaid ? "good" : "warn"}`}>{fullyPaid ? "Paid" : "Wrong amount"}</span>
-              <span className="fine">{new Date(Number(p!.paidAt) * 1000).toLocaleString()}</span>
+              <span className={`status-pill ${cancelled ? "warn" : paid ? "good" : "warn"}`}>
+                {cancelled ? "Cancelled" : paid ? `Paid × ${paidCount}` : "Awaiting payment"}
+              </span>
+              <span className="fine">Expires {new Date(Number(o!.quote.expiry) * 1000).toLocaleString()}</span>
             </div>
             <div className="receipt-amount">
-              {formatUnits(p!.amount, token.decimals)} <small style={{ fontSize: "0.4em", color: "var(--text-muted)" }}>{token.symbol}</small>
+              {formatUnits(expected, token.decimals)} <small style={{ fontSize: "0.4em", color: "var(--text-muted)" }}>{token.symbol}</small>
             </div>
-            {!fullyPaid && (
-              <p className="fine">
-                This order costs {formatUnits(expected, token.decimals)} {token.symbol}, but {formatUnits(p!.amount, token.decimals)} was
-                paid. Don&apos;t treat it as settled.
-              </p>
-            )}
             <dl className="kv">
               <dt>Order id</dt>
               <dd>{orderId}</dd>
-              <dt>Payer</dt>
-              <dd>{hasExplorer ? <a href={addressUrl(p!.payer)} target="_blank" rel="noreferrer">{p!.payer}</a> : p!.payer}</dd>
-              <dt>Checkout</dt>
+              <dt>Payee</dt>
+              <dd>
+                {o!.quote.payeeName} (
+                {hasExplorer ? <a href={addressUrl(o!.quote.payee)} target="_blank" rel="noreferrer">{o!.quote.payee}</a> : o!.quote.payee})
+              </dd>
+              <dt>PayeeCheckout</dt>
               <dd>{checkoutAddress}</dd>
+              <dt>Payments received</dt>
+              <dd>{paidCount}</dd>
+              {paidLog && (
+                <>
+                  <dt>This transaction paid</dt>
+                  <dd>
+                    {formatUnits(paidLog.args.amount, token.decimals)} {token.symbol} from{" "}
+                    {hasExplorer ? (
+                      <a href={addressUrl(paidLog.args.payer)} target="_blank" rel="noreferrer">{paidLog.args.payer}</a>
+                    ) : (
+                      paidLog.args.payer
+                    )}{" "}
+                    {txAmountMatches ? "(matches the quote)" : "(does NOT match the quote — do not treat as settled)"}
+                  </dd>
+                </>
+              )}
               {txMatches && receipt.data && (
                 <>
                   <dt>Block</dt>
@@ -132,7 +149,7 @@ export default function ReceiptPage() {
             {tx && receipt.data && !txMatches && (
               <p className="fine">The transaction in this link isn&apos;t the payment for this order, so it isn&apos;t shown.</p>
             )}
-            {txMatches && receipt.data && p && receipt.data.from.toLowerCase() !== p.payer.toLowerCase() && (
+            {txMatches && receipt.data && paidLog && receipt.data.from.toLowerCase() !== paidLog.args.payer.toLowerCase() && (
               <p className="fine">The payer didn&apos;t send this transaction: a relayer submitted the payer&apos;s signature (gasless mode).</p>
             )}
           </>
@@ -140,8 +157,8 @@ export default function ReceiptPage() {
       </section>
 
       <p className="fine">
-        This page trusts nothing but the chain: it calls <code>Checkout.paymentOf(orderId)</code> and checks the amount. Your backend should
-        do the same before it ships an order. <Link href="/checkout">New order</Link>
+        This page trusts nothing but the chain: it calls <code>PayeeCheckout.orderOf(orderId)</code> and checks the amount against the
+        merchant-signed quote. Your backend should do the same before it ships an order. <Link href="/create-request">New payment request</Link>
       </p>
     </main>
   );
