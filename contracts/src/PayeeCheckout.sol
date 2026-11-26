@@ -42,6 +42,7 @@ contract PayeeCheckout is EIP712, Ownable {
     struct Order {
         Quote quote;
         uint8 status; // 0 = pending, 1 = paid, 2 = cancelled
+        uint256 paidCount; // payments recorded against this orderId (base order only; 0 on payer-keyed records)
     }
 
     struct DailyCap {
@@ -64,6 +65,7 @@ contract PayeeCheckout is EIP712, Ownable {
     event DailyCapSet(address indexed payee, uint256 cap);
 
     error AlreadyPaid(bytes32 orderId);
+    error OrderAlreadyExists(bytes32 orderId);
     error ZeroAmount();
     error ZeroAddress();
     error QuoteExpired(uint64 expiry);
@@ -78,9 +80,8 @@ contract PayeeCheckout is EIP712, Ownable {
     error ExceedsDailyCap(address payee, uint256 cap, uint256 spent, uint256 amount);
     error NotPayeeOrOwner(address caller, address payee);
 
-    bytes32 public constant QUOTE_TYPEHASH = keccak256(
-        "Quote(address payee,string payeeName,uint256 amount,bytes32 orderId,uint64 expiry)"
-    );
+    bytes32 public constant QUOTE_TYPEHASH =
+        keccak256("Quote(address payee,string payeeName,uint256 amount,bytes32 orderId,uint64 expiry)");
 
     constructor(IERC20 token_, PayeeRegistry registry_) EIP712("PayeeCheckout", "1") Ownable(msg.sender) {
         if (address(token_) == address(0) || address(registry_) == address(0)) revert ZeroAddress();
@@ -100,15 +101,27 @@ contract PayeeCheckout is EIP712, Ownable {
         // Verify the quote signature
         _verifyQuote(quote, signature);
 
+        // OrderIds are single-use: an existing base order (pending, paid-by-someone, or
+        // cancelled) blocks re-creation. Re-creating would leave stale per-payer payment
+        // records behind (a payer who paid v1 could never pay v2). Ids are unguessable
+        // (keccak256 of random bytes), so honest collisions are a non-issue.
+        bytes32 baseKey = keccak256(abi.encodePacked(address(0), orderId));
+        if (_orders[baseKey].quote.amount != 0) revert OrderAlreadyExists(orderId);
+
+        // Reject quotes that are already expired at creation (not just at pay time).
+        if (quote.expiry <= block.timestamp) revert QuoteExpired(quote.expiry);
+
         // Verify per-payment cap
         uint256 paymentCap = perPaymentCap[quote.payee];
-        if (paymentCap > 0 && quote.amount > paymentCap) revert ExceedsPerPaymentCap(quote.payee, paymentCap, quote.amount);
+        if (paymentCap > 0 && quote.amount > paymentCap) {
+            revert ExceedsPerPaymentCap(quote.payee, paymentCap, quote.amount);
+        }
 
         // Store order - base order keyed by zero address + orderId
-        bytes32 baseKey = keccak256(abi.encodePacked(address(0), orderId));
         _orders[baseKey] = Order({
             quote: quote,
-            status: 0 // pending
+            status: 0, // pending
+            paidCount: 0
         });
 
         emit OrderCreated(orderId, quote.payee, quote.payeeName, quote.amount, quote.expiry);
@@ -119,7 +132,9 @@ contract PayeeCheckout is EIP712, Ownable {
     function pay(bytes32 orderId, uint256 amount) external {
         bytes32 payerOrderHash = _payerOrderHash(msg.sender, orderId);
         _payCommon(payerOrderHash, orderId, msg.sender, amount);
-        token.safeTransferFrom(msg.sender, _orders[keccak256(abi.encodePacked(address(0), orderId))].quote.payee, amount);
+        token.safeTransferFrom(
+            msg.sender, _orders[keccak256(abi.encodePacked(address(0), orderId))].quote.payee, amount
+        );
     }
 
     /// @notice Gasless pay via EIP-3009 ReceiveWithAuthorization.
@@ -142,9 +157,8 @@ contract PayeeCheckout is EIP712, Ownable {
 
         // Verify the nonce matches this payer+order
         bytes32 expectedNonce = _authorizationNonce(from, orderId);
-        IERC3009(address(token)).receiveWithAuthorization(
-            from, address(this), amount, validAfter, validBefore, expectedNonce, v, r, s
-        );
+        IERC3009(address(token))
+            .receiveWithAuthorization(from, address(this), amount, validAfter, validBefore, expectedNonce, v, r, s);
 
         // Transfer tokens to payee
         token.safeTransfer(_orders[keccak256(abi.encodePacked(address(0), orderId))].quote.payee, amount);
@@ -156,6 +170,10 @@ contract PayeeCheckout is EIP712, Ownable {
         Order storage baseOrder = _orders[baseKey];
         if (baseOrder.quote.amount == 0) revert OrderNotFound(orderId);
         if (baseOrder.status != 0) revert OrderCancelledError(orderId); // already paid or cancelled
+        // Cannot cancel once anyone has paid: funds already moved and the payment
+        // record stands. (The base order is never status 1 under multi-payer, so
+        // paidCount is the "has payments" signal.)
+        if (baseOrder.paidCount > 0) revert AlreadyPaid(orderId);
 
         if (msg.sender != baseOrder.quote.payee && msg.sender != owner()) {
             revert NotPayeeOrOwner(msg.sender, baseOrder.quote.payee);
@@ -202,21 +220,21 @@ contract PayeeCheckout is EIP712, Ownable {
     /// @notice CHECK screen: verify a payment request before paying.
     ///         Returns match/mismatch details for the UI.
     ///         This is the core "Confirmation of Payee" safety check.
-    function verifyPaymentRequest(
-        bytes32 orderId,
-        address payer,
-        uint256 amount
-    ) external view returns (
-        bool isMatch,
-        bool payeeRegistered,
-        bool nameMatches,
-        bool amountMatches,
-        bool notExpired,
-        bool notPaid,
-        bool notCancelled,
-        string memory payeeName,
-        address payeeAddress
-    ) {
+    function verifyPaymentRequest(bytes32 orderId, address payer, uint256 amount)
+        external
+        view
+        returns (
+            bool isMatch,
+            bool payeeRegistered,
+            bool nameMatches,
+            bool amountMatches,
+            bool notExpired,
+            bool notPaid,
+            bool notCancelled,
+            string memory payeeName,
+            address payeeAddress
+        )
+    {
         bytes32 baseKey = keccak256(abi.encodePacked(address(0), orderId));
         Order memory baseOrder = _orders[baseKey];
         if (baseOrder.quote.amount == 0) {
@@ -225,7 +243,9 @@ contract PayeeCheckout is EIP712, Ownable {
 
         Quote memory quote = baseOrder.quote;
         payeeRegistered = registry.isPayeeActiveByAddress(quote.payee);
-        nameMatches = payeeRegistered && (keccak256(abi.encodePacked(registry.getPayeeName(quote.payee))) == keccak256(abi.encodePacked(quote.payeeName)));
+        nameMatches = payeeRegistered
+            && (keccak256(abi.encodePacked(registry.getPayeeName(quote.payee)))
+                    == keccak256(abi.encodePacked(quote.payeeName)));
         amountMatches = amount == quote.amount;
         notExpired = block.timestamp < quote.expiry;
         notPaid = _orders[_payerOrderHash(payer, orderId)].status != 1;
@@ -237,8 +257,20 @@ contract PayeeCheckout is EIP712, Ownable {
     }
 
     function _verifyQuote(Quote calldata quote, bytes calldata signature) internal view {
-        // Recover signer from signature
-        bytes32 structHash = keccak256(abi.encode(QUOTE_TYPEHASH, quote.payee, quote.payeeName, quote.amount, quote.orderId, quote.expiry));
+        // Recover signer from signature. Standard EIP-712 encoding: string fields are
+        // hashed (keccak256(bytes(name))) so quotes can be signed with normal tooling
+        // (viem/ethers signTypedData). A raw abi.encode of the string would NOT match
+        // what standard signers produce and every quote would fail in production.
+        bytes32 structHash = keccak256(
+            abi.encode(
+                QUOTE_TYPEHASH,
+                quote.payee,
+                keccak256(bytes(quote.payeeName)),
+                quote.amount,
+                quote.orderId,
+                quote.expiry
+            )
+        );
         bytes32 digest = _hashTypedDataV4(structHash);
         address signer = ECDSA.recover(digest, signature);
 
@@ -258,7 +290,9 @@ contract PayeeCheckout is EIP712, Ownable {
         bytes32 baseKey = keccak256(abi.encodePacked(address(0), orderId));
         Order storage baseOrder = _orders[baseKey];
         if (baseOrder.quote.amount == 0) revert OrderNotFound(orderId);
-        if (baseOrder.status == 1) revert AlreadyPaid(orderId);
+        // NOTE: no `baseOrder.status == 1` check here — under the multi-payer design the
+        // base order is never marked paid (only per-payer records are). The double-pay
+        // guard is the payer-keyed status check below.
         if (baseOrder.status == 2) revert OrderCancelledError(orderId);
         if (block.timestamp >= baseOrder.quote.expiry) revert QuoteExpired(baseOrder.quote.expiry);
         if (!registry.isPayeeActiveByAddress(baseOrder.quote.payee)) revert PayeeNotActive(baseOrder.quote.payee);
@@ -266,19 +300,27 @@ contract PayeeCheckout is EIP712, Ownable {
 
         // Check per-payment cap
         uint256 paymentCap = perPaymentCap[baseOrder.quote.payee];
-        if (paymentCap > 0 && amount > paymentCap) revert ExceedsPerPaymentCap(baseOrder.quote.payee, paymentCap, amount);
+        if (paymentCap > 0 && amount > paymentCap) {
+            revert ExceedsPerPaymentCap(baseOrder.quote.payee, paymentCap, amount);
+        }
 
         // Check daily cap
         _checkDailyCap(baseOrder.quote.payee, amount);
 
-        // Check if already paid by THIS payer (keyed by payer + orderId)
+        // Check if already paid by THIS payer (keyed by payer + orderId).
+        // This is the double-pay guard: the base order stays "pending" so other
+        // payers can still pay the same orderId (deliberate multi-payer design).
         if (_orders[payerOrderHash].status == 1) revert AlreadyPaid(orderId);
 
         // Record payment keyed by payer+orderId
         _orders[payerOrderHash] = Order({
             quote: baseOrder.quote,
-            status: 1 // paid
+            status: 1, // paid
+            paidCount: 0
         });
+
+        // Track that the base order has received a payment (blocks later cancel).
+        baseOrder.paidCount += 1;
 
         // Update daily spend
         _updateDailySpend(baseOrder.quote.payee, amount);
