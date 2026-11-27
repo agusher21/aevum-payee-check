@@ -127,17 +127,22 @@ Explorer source verification is not available yet — use the addresses + commit
 ## Deployed Commit
 
 Contracts + web app deployed from commit
-[`7b05a22`](https://github.com/agusher21/aevum-payee-check/tree/7b05a22)
-(`Session 2: web app against session-1 PayeeCheckout ABI`).
+[`28e1a4e`](https://github.com/agusher21/aevum-payee-check/tree/28e1a4e)
+(`Fix CHECK: Aevum multicall3 is non-standard + viem tuple misread`).
 The contract code in that commit is byte-identical to what was deployed
-(session 1, commit `fdaf079`, 71/71 unit + 8/8 fork tests passing).
+(session 1, commit `fdaf079`, 71/71 unit + 8/8 fork tests passing); the web
+app in that commit includes the two live CHECK fixes (multicall disabled —
+Aevum's multicall3 returns a non-standard `Result[]` — and the CHECK result
+mapped by tuple index instead of named fields).
 
 ## Live Demo
 
-- **Vercel:** not live yet — the Vercel OAuth connection is not authorized for the
-  `tonibanzais-projects` team scope, so project creation returns 403
-  (see `~/workspace/aevum/vercel-prep.md` for the exact config + env list and the unblock step).
-  Run it locally until then:
+- **Vercel:** LIVE since 27 Nov 2026 — [https://aevum-payee-check.vercel.app/](https://aevum-payee-check.vercel.app/)
+  (project `aevum-payee-check`, team `tonibanzais-projects`, Root Directory `web`,
+  Production branch `main`, deployed from commit `28e1a4e`, deployment
+  `dpl_T687V3kgnaSv4693gUMTTDk7QEtj`). Relayer key is set (Secret, Production
+  only); `/api/relay?chainId=44005` returns `{"enabled":true}`.
+  Local run still works:
   ```bash
   cd web && cp .env.example .env.local   # fill in the addresses from the table above
   pnpm dev                                # http://localhost:3000
@@ -270,7 +275,7 @@ make deploy-aevum ACCOUNT=deployer
 
 # 5. Configure web app with testnet addresses
 # 6. Deploy to Vercel (Root Directory: web) — see vercel-prep.md in the study folder;
-#    currently blocked on Vercel team-scope authorization, local run works.
+#    live at https://aevum-payee-check.vercel.app/ (auto-deploys from main).
 ```
 
 ## Testing
