@@ -81,13 +81,27 @@ export default function CheckScreenPage() {
   async function runCheck(amount: bigint) {
     if (!checkoutAddress) return;
     try {
-      const result = await readContract(config, {
+      const raw = await readContract(config, {
         address: checkoutAddress,
         abi: payeeCheckoutAbi,
         functionName: "verifyPaymentRequest",
         args: [orderId, address || "0x0000000000000000000000000000000000000000", amount],
         chainId: net.chain.id,
-      }) as unknown as CheckResult;
+      }) as unknown as [boolean, boolean, boolean, boolean, boolean, boolean, boolean, string, Address];
+      // viem returns flat multi-outputs as a plain ARRAY, not a named object —
+      // `raw.isMatch` would always be undefined and CHECK could never show MATCH.
+      // (Struct outputs like orderOf DO carry names; flat tuples don't.) Map by index.
+      const result: CheckResult = {
+        isMatch: raw[0],
+        payeeRegistered: raw[1],
+        nameMatches: raw[2],
+        amountMatches: raw[3],
+        notExpired: raw[4],
+        notPaid: raw[5],
+        notCancelled: raw[6],
+        payeeName: raw[7],
+        payeeAddress: raw[8],
+      };
       setCheckResult(result);
       setCheckStatus(result.isMatch ? "match" : "mismatch");
     } catch (e) {

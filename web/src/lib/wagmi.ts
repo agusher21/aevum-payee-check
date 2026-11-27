@@ -30,4 +30,12 @@ export const wagmiConfig = createConfig({
   connectors,
   transports: Object.fromEntries(chains.map((c) => [c.id, http()])) as Record<number, Transport>,
   ssr: true,
+  // Aevum's multicall3 (0xcA11...) returns a NON-STANDARD aggregate3 shape:
+  // just `Result[]`, without the canonical leading blockNumber word. viem
+  // decodes that as (uint256, Result[]) and every batched read comes back
+  // garbage (CHECK showed a false MISMATCH for a matching order, verified
+  // 27 Nov via raw eth_call decode: the chain itself returns all-true).
+  // Reads go direct (plain eth_call) instead. Slightly more RPC calls,
+  // but every read is correct. Do NOT re-enable multicall on Aevum.
+  batch: { multicall: false },
 });
